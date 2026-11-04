@@ -52,12 +52,19 @@ func parseHeaderIPNode(v string) (proxyNode, bool, error) {
 		return proxyNode{kind: proxyNodeUnknown, raw: v}, true, nil
 	}
 
-	if addr, err := netip.ParseAddr(v); err == nil {
-		return proxyNode{kind: proxyNodeIP, addr: normalizeAddr(addr), raw: v}, true, nil
+	// A bracketed value or exactly one colon can only be an IP:port pair,
+	// not a bare IPv6 address. Avoid allocating a failed ParseAddr error first.
+	firstColon := strings.IndexByte(v, ':')
+	if strings.HasPrefix(v, "[") || firstColon >= 0 && firstColon == strings.LastIndexByte(v, ':') {
+		if addrPort, err := netip.ParseAddrPort(v); err == nil {
+			return proxyNode{kind: proxyNodeIP, addr: normalizeAddr(addrPort.Addr()), raw: v}, true, nil
+		}
+
+		return proxyNode{}, false, ErrInvalidIP
 	}
 
-	if addrPort, err := netip.ParseAddrPort(v); err == nil {
-		return proxyNode{kind: proxyNodeIP, addr: normalizeAddr(addrPort.Addr()), raw: v}, true, nil
+	if addr, err := netip.ParseAddr(v); err == nil {
+		return proxyNode{kind: proxyNodeIP, addr: normalizeAddr(addr), raw: v}, true, nil
 	}
 
 	return proxyNode{}, false, ErrInvalidIP

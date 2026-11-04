@@ -3,9 +3,12 @@ package grpcip_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/skarm/ip"
@@ -71,6 +74,28 @@ func TestExtractWithoutPeerReturnsRemoteAddressError(t *testing.T) {
 	_, err := grpcip.Extract(context.Background(), ex)
 	if !errors.Is(err, ip.ErrInvalidRemoteAddr) {
 		t.Fatalf("Extract() error = %v, want ErrInvalidRemoteAddr", err)
+	}
+}
+
+func TestExtractWithMissingPeerAddress(t *testing.T) {
+	var nilTCPAddr *net.TCPAddr
+	tests := []struct {
+		name string
+		peer *peer.Peer
+	}{
+		{name: "nil peer"},
+		{name: "nil address", peer: &peer.Peer{}},
+		{name: "nil TCP address", peer: &peer.Peer{Addr: nilTCPAddr}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := peer.NewContext(context.Background(), tt.peer)
+			got, err := grpcip.Extract(ctx, mustExtractor(t))
+			if got.IsValid() || !errors.Is(err, ip.ErrInvalidRemoteAddr) {
+				t.Fatalf("Extract() = (%v, %v), want invalid address and ErrInvalidRemoteAddr", got, err)
+			}
+		})
 	}
 }
 
@@ -774,4 +799,158 @@ func TestStreamClientOriginalIPInterceptorUsesDedicatedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("interceptor error = %v", err)
 	}
+}
+
+func TestClientPropagationPreservesSharedMetadata(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{ip.Forwarded, grpcip.OriginalClientIP} {
+		original := metadata.Pairs(key, "stale-1", key, "stale-2", "x-request-id", "request", "x-tags", "first", "x-tags", "second")
+		shared := metadata.NewOutgoingContext(context.Background(), original)
+		shared = metadata.AppendToOutgoingContext(shared, key, "stale-appended", "x-additional", "added")
+		for _, validIP := range []bool{false, true} {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/ip=%t/stream=%t", key, validIP, stream), func(t *testing.T) {
+					t.Parallel()
+
+					ctx := shared
+					if validIP {
+						ctx = ip.WithContext(ctx, netip.MustParseAddr("198.51.100.24"))
+					}
+					before, _ := metadata.FromOutgoingContext(shared)
+					var propagated context.Context
+					if stream {
+						interceptor := grpcip.StreamClientPropagationInterceptor()
+						if key == grpcip.OriginalClientIP {
+							interceptor = grpcip.StreamClientOriginalIPInterceptor()
+						}
+						_, err := interceptor(ctx, nil, nil, "/test.Service/Stream", func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+							propagated = ctx
+							return nil, nil
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						interceptor := grpcip.UnaryClientPropagationInterceptor()
+						if key == grpcip.OriginalClientIP {
+							interceptor = grpcip.UnaryClientOriginalIPInterceptor()
+						}
+						err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+							propagated = ctx
+							return nil
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					md, _ := metadata.FromOutgoingContext(propagated)
+					want := []string(nil)
+					if validIP {
+						value := "198.51.100.24"
+						if key == ip.Forwarded {
+							value = "for=" + value
+						}
+						want = []string{value}
+					}
+					if !slices.Equal(md.Get(key), want) || !slices.Equal(md.Get("x-tags"), []string{"first", "second"}) || !slices.Equal(md.Get("x-additional"), []string{"added"}) {
+						t.Fatalf("propagated metadata = %v", md)
+					}
+					after, _ := metadata.FromOutgoingContext(shared)
+					if !reflect.DeepEqual(before, after) || !slices.Equal(original.Get(key), []string{"stale-1", "stale-2"}) {
+						t.Fatalf("original metadata changed: before %v, after %v, original %v", before, after, original)
+					}
+				})
+			}
+		}
+	}
+}
+
+func benchmarkOutgoingContext(key string, count int, validIP bool) context.Context {
+	ctx := context.Background()
+	if count > 0 {
+		md := make(metadata.MD, count)
+		for i := range count - 1 {
+			md[fmt.Sprintf("x-service-metadata-%d", i)] = []string{"request-value"}
+		}
+		md[key] = []string{"stale-value"}
+		ctx = metadata.NewOutgoingContext(ctx, md)
+	}
+	if validIP {
+		ctx = ip.WithContext(ctx, netip.MustParseAddr("198.51.100.24"))
+	}
+	return ctx
+}
+
+func benchmarkInvoker(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+	return ctx.Err()
+}
+
+func BenchmarkClientPropagation(b *testing.B) {
+	for _, key := range []string{ip.Forwarded, grpcip.OriginalClientIP} {
+		for _, count := range []int{0, 8, 32} {
+			for _, validIP := range []bool{false, true} {
+				b.Run(fmt.Sprintf("%s/metadata=%d/ip=%t", key, count, validIP), func(b *testing.B) {
+					ctx := benchmarkOutgoingContext(key, count, validIP)
+					interceptor := grpcip.UnaryClientPropagationInterceptor()
+					if key == grpcip.OriginalClientIP {
+						interceptor = grpcip.UnaryClientOriginalIPInterceptor()
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, benchmarkInvoker); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func BenchmarkServerExtract(b *testing.B) {
+	for _, trust := range []bool{false, true} {
+		for _, count := range []int{0, 8, 32} {
+			b.Run(fmt.Sprintf("trusted=%t/metadata=%d", trust, count), func(b *testing.B) {
+				md := make(map[string][]string, count)
+				if count > 0 {
+					md[ip.XForwardedFor] = []string{"198.51.100.24"}
+					for i := range count - 1 {
+						md[fmt.Sprintf("x-service-metadata-%d", i)] = []string{"request-value"}
+					}
+				}
+				ctx := incomingContext(md, tcpAddr())
+				opts := []ip.Option{}
+				want := netip.MustParseAddr("10.0.0.2")
+				if trust {
+					opts = append(opts, ip.WithTrustedProxies("10.0.0.2"))
+					if count > 0 {
+						want = netip.MustParseAddr("198.51.100.24")
+					}
+				}
+				ex := ip.Must(ip.New(opts...))
+				b.ReportAllocs()
+				for b.Loop() {
+					addr, err := grpcip.Extract(ctx, ex)
+					if err != nil || addr != want {
+						b.Fatalf("Extract() = (%v, %v), want %v", addr, err, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func BenchmarkParallelClientPropagation(b *testing.B) {
+	ctx := benchmarkOutgoingContext(grpcip.OriginalClientIP, 8, true)
+	interceptor := grpcip.UnaryClientOriginalIPInterceptor()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, benchmarkInvoker); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
 }

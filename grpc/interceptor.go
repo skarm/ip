@@ -293,7 +293,7 @@ func contextWithOutgoingValue(ctx context.Context, key string, format func(netip
 			return ctx
 		}
 
-		md = md.Copy()
+		// FromOutgoingContext already returns an independent copy.
 		md.Delete(key)
 
 		return metadata.NewOutgoingContext(ctx, md)
@@ -306,7 +306,6 @@ func contextWithOutgoingValue(ctx context.Context, key string, format func(netip
 		return metadata.AppendToOutgoingContext(ctx, key, value)
 	}
 
-	md = md.Copy()
 	md.Set(key, value)
 
 	return metadata.NewOutgoingContext(ctx, md)
@@ -388,7 +387,7 @@ func headerValues(ctx context.Context) map[string][]string {
 
 func remoteAddr(ctx context.Context) string {
 	p, ok := peer.FromContext(ctx)
-	if !ok || p.Addr == nil {
+	if !ok || p == nil || p.Addr == nil {
 		return ""
 	}
 

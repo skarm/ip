@@ -97,6 +97,7 @@ type Extractor struct {
 }
 
 // New creates an Extractor.
+// A nil option returns a [ConfigError] wrapping [ErrInvalidConfig].
 //
 // Defaults:
 //   - proxy mode: ProxiesDenied
@@ -129,6 +130,10 @@ func New(opts ...Option) (*Extractor, error) {
 	})
 
 	for _, opt := range opts {
+		if opt == nil {
+			return nil, &ConfigError{Option: "options", Err: ErrInvalidConfig}
+		}
+
 		if err := opt.apply(e); err != nil {
 			return nil, err
 		}

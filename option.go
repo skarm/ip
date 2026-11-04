@@ -3,6 +3,7 @@ package ip
 import (
 	"net/netip"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -236,7 +237,34 @@ func parseTrustedProxies(list []string) (map[netip.Addr]struct{}, []netip.Prefix
 		addrs[normalizeAddr(ip)] = struct{}{}
 	}
 
-	return addrs, prefixes, nil
+	return addrs, compactTrustedPrefixes(prefixes), nil
+}
+
+func compactTrustedPrefixes(prefixes []netip.Prefix) []netip.Prefix {
+	if len(prefixes) < 2 {
+		return prefixes
+	}
+
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
+		if order := a.Addr().Compare(b.Addr()); order != 0 {
+			return order
+		}
+
+		return a.Bits() - b.Bits()
+	})
+
+	// Masked CIDRs either do not overlap or one contains the other. Removing
+	// contained prefixes leaves disjoint ranges suitable for binary search.
+	compacted := prefixes[:0]
+	for _, prefix := range prefixes {
+		if len(compacted) > 0 && compacted[len(compacted)-1].Contains(prefix.Addr()) {
+			continue
+		}
+
+		compacted = append(compacted, prefix)
+	}
+
+	return compacted
 }
 
 func (e *Extractor) setHeaders(headers []string) {

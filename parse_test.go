@@ -360,3 +360,89 @@ func assertParseResult(t *testing.T, got netip.Addr, err error, wantIP string, w
 		t.Fatalf("expected %q, got %q", wantIP, got.String())
 	}
 }
+
+func TestHeaderAddressFormats(t *testing.T) {
+	ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2"), ip.WithHeaders(ip.XRealIP)))
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "198.51.100.24", want: "198.51.100.24"},
+		{input: "198.51.100.24:0", want: "198.51.100.24"},
+		{input: "198.51.100.24:65535", want: "198.51.100.24"},
+		{input: "0.0.0.0:1", want: "0.0.0.0"},
+		{input: "2001:db8::1", want: "2001:db8::1"},
+		{input: "[2001:db8::1]:443", want: "2001:db8::1"},
+		{input: "::ffff:198.51.100.24", want: "198.51.100.24"},
+		{input: "[::ffff:198.51.100.24]:443", want: "198.51.100.24"},
+		{input: "fe80::1%eth0", want: "fe80::1"},
+		{input: "[fe80::1%eth0]:443", want: "fe80::1"},
+		{input: " \t198.51.100.24:443\t ", want: "198.51.100.24"},
+		{input: ""},
+		{input: ":"},
+		{input: "[2001:db8::1]"},
+		{input: "198.51.100.24:"},
+		{input: "198.51.100.24:65536"},
+		{input: "[2001:db8::1]:65536"},
+		{input: "198.51.100.24:-1"},
+		{input: "hostname:443"},
+		{input: "a:b"},
+		{input: "\r198.51.100.24:443"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, err := ex.ExtractFrom(map[string][]string{ip.XRealIP: {tt.input}}, "10.0.0.2:443")
+			parsed, parseErr := ip.ParseXForwardedFor(tt.input)
+			if tt.want == "" {
+				if !errors.Is(err, ip.ErrInvalidIP) || got.IsValid() || !errors.Is(parseErr, ip.ErrInvalidIP) || len(parsed) != 0 {
+					t.Fatalf("invalid input: extraction = (%v, %v), parser = (%v, %v)", got, err, parsed, parseErr)
+				}
+			} else if err != nil || got.String() != tt.want || parseErr != nil || len(parsed) != 1 || parsed[0] != got {
+				t.Fatalf("extraction = (%v, %v), parser = (%v, %v), want %s", got, err, parsed, parseErr, tt.want)
+			}
+		})
+	}
+}
+
+func TestForwardedQuotedCommasDoNotCountAsHops(t *testing.T) {
+	value := `for=198.51.100.24;extension="` + strings.Repeat(",", 64) + `"`
+	ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2"), ip.WithMaxHops(1)))
+	result, err := ex.ExtractResultFrom(map[string][]string{ip.Forwarded: {value}}, "10.0.0.2:443")
+	if err != nil || result.Addr.String() != "198.51.100.24" || result.TrustedHops != 1 || result.Reason != ip.ReasonSelectedHeader {
+		t.Fatalf("ExtractResultFrom() = (%+v, %v)", result, err)
+	}
+}
+
+func TestPartialParsersPreserveOrderAcrossGrowth(t *testing.T) {
+	for _, forwarded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forwarded=%t", forwarded), func(t *testing.T) {
+			values := make([]string, 0, 22)
+			want := make([]string, 0, 20)
+			for i := 1; i <= 20; i++ {
+				addr := fmt.Sprintf("198.51.100.%d", i)
+				want = append(want, addr)
+				values = append(values, addr)
+				switch i {
+				case 4:
+					values = append(values, "invalid")
+				case 11:
+					values = append(values, "unknown")
+				}
+			}
+			parse := ip.ParseXForwardedFor
+			wantErr := ip.ErrInvalidIP
+			if forwarded {
+				parse = ip.ParseForwarded
+				wantErr = ip.ErrInvalidForwarded
+				for i := range values {
+					values[i] = "for=" + values[i]
+				}
+			}
+			got, err := parse(strings.Join(values, ", "))
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("parse error = %v, want %v", err, wantErr)
+			}
+			assertAddrs(t, got, want)
+		})
+	}
+}

@@ -119,9 +119,21 @@ func (e *Extractor) isTrusted(addr netip.Addr) bool {
 		return true
 	}
 
-	return slices.ContainsFunc(e.trustedProxyPrefixes, func(proxy netip.Prefix) bool {
-		return proxy.Contains(addr)
+	if len(e.trustedProxyPrefixes) <= 8 {
+		return slices.ContainsFunc(e.trustedProxyPrefixes, func(proxy netip.Prefix) bool {
+			return proxy.Contains(addr)
+		})
+	}
+
+	_, found := slices.BinarySearchFunc(e.trustedProxyPrefixes, addr, func(proxy netip.Prefix, target netip.Addr) int {
+		if proxy.Contains(target) {
+			return 0
+		}
+
+		return proxy.Addr().Compare(target)
 	})
+
+	return found
 }
 
 func (e *Extractor) trustedProxyCount() int {

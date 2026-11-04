@@ -88,6 +88,37 @@ func TestExtractFromDoesNotMutateInputHeaders(t *testing.T) {
 	assertHeadersEqual(t, headers, before)
 }
 
+func TestExtractorConcurrentRequests(t *testing.T) {
+	t.Parallel()
+
+	ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
+
+	for i := range 32 {
+		addr := netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)})
+		t.Run(addr.String(), func(t *testing.T) {
+			t.Parallel()
+
+			headers := map[string][]string{
+				ip.Forwarded:     {"for=" + addr.String() + ", for=10.0.0.1"},
+				ip.XForwardedFor: {addr.String() + ", 10.0.0.1"},
+			}
+			want := ip.Result{
+				Addr:        addr,
+				Header:      ip.Forwarded,
+				TrustedHops: 2,
+				Source:      ip.SourceProxyHeader,
+				Reason:      ip.ReasonSelectedHeader,
+			}
+			for range 100 {
+				got, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
+				if err != nil || got != want {
+					t.Fatalf("ExtractResultFrom() = (%+v, %v), want (%+v, nil)", got, err, want)
+				}
+			}
+		})
+	}
+}
+
 type extractTestCase struct {
 	name       string
 	opts       []ip.Option

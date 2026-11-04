@@ -95,12 +95,7 @@ func parseXForwardedForValuesInto(values []string, mode parseMode, maxHops, maxT
 }
 
 func parseProxyValuesInto(values []string, mode parseMode, maxHops, maxTokenBytes int, nodes []proxyNode, kind proxyListKind) ([]proxyNode, error) {
-	estimated := estimateListElements(values, maxHops)
-	if cap(nodes) < estimated {
-		nodes = make([]proxyNode, 0, estimated)
-	} else {
-		nodes = nodes[:0]
-	}
+	nodes = nodes[:0]
 
 	var (
 		hops     int
@@ -124,6 +119,15 @@ func parseProxyValuesInto(values []string, mode parseMode, maxHops, maxTokenByte
 
 			if len(element) > maxTokenBytes {
 				return nil, &LimitError{Limit: maxTokenBytes, Actual: len(element), Err: ErrTokenTooLarge}
+			}
+
+			// Only reserve heap storage after the inline buffer is exhausted.
+			// Commas inside quoted values do not represent additional hops.
+			if hops > cap(nodes) {
+				estimated := estimateListElements(values, maxHops)
+				grown := make([]proxyNode, len(nodes), estimated)
+				copy(grown, nodes)
+				nodes = grown
 			}
 
 			node, ok, err := parseProxyElement(kind, element)

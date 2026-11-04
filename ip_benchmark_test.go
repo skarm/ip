@@ -1,8 +1,10 @@
 package ip_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/skarm/ip"
@@ -204,6 +206,131 @@ func benchmarkExtractHeaders(b *testing.B, ex *ip.Extractor, headers map[string]
 		}
 		if got != want {
 			b.Fatalf("ExtractFrom() = %v, want %v", got, want)
+		}
+	}
+}
+
+func BenchmarkExtractorChains(b *testing.B) {
+	for _, kind := range []string{"xff", "forwarded"} {
+		for _, hops := range []int{1, 8, 32, 64} {
+			for _, ports := range []bool{false, true} {
+				b.Run(fmt.Sprintf("%s/hops=%d/ports=%t", kind, hops, ports), func(b *testing.B) {
+					header := ip.XForwardedFor
+					if kind == "forwarded" {
+						header = ip.Forwarded
+					}
+					headers := map[string][]string{header: {benchmarkChain(kind, hops, ports)}}
+					ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies("10.0.0.0/8")))
+					benchmarkExtractHeaders(b, ex, headers, "10.255.255.254:443", benchWantClientIP)
+				})
+			}
+		}
+	}
+}
+
+func benchmarkChain(kind string, hops int, ports bool) string {
+	values := make([]string, hops)
+	for i := range values {
+		value := benchWantClientIP.String()
+		if i > 0 {
+			value = fmt.Sprintf("10.0.1.%d", i)
+		}
+		if ports {
+			value += ":1234"
+		}
+		if kind == "forwarded" {
+			if ports {
+				value = `"` + value + `"`
+			}
+			value = "for=" + value
+		}
+		values[i] = value
+	}
+	return strings.Join(values, ", ")
+}
+
+func BenchmarkTrustedPrefixes(b *testing.B) {
+	for _, count := range []int{1, 8, 32, 128, 1024} {
+		for _, match := range []string{"first", "last", "miss"} {
+			b.Run(fmt.Sprintf("prefixes=%d/%s", count, match), func(b *testing.B) {
+				proxies := benchmarkPrefixes(count)
+				remote := "10.0.0.1"
+				switch match {
+				case "last":
+					remote = fmt.Sprintf("10.%d.%d.1", (count-1)/256, (count-1)%256)
+				case "miss":
+					remote = "11.0.0.1"
+				}
+				want := benchWantClientIP
+				if match == "miss" {
+					want = netip.MustParseAddr(remote)
+				}
+				ex := ip.Must(ip.New(ip.WithTrustedProxies(proxies...)))
+				headers := map[string][]string{ip.XForwardedFor: {benchWantClientIP.String()}}
+				benchmarkExtractHeaders(b, ex, headers, remote+":443", want)
+			})
+		}
+	}
+}
+
+func benchmarkPrefixes(count int) []string {
+	proxies := make([]string, count)
+	for i := range proxies {
+		proxies[i] = fmt.Sprintf("10.%d.%d.0/24", i/256, i%256)
+	}
+	return proxies
+}
+
+func BenchmarkNewTrustedPrefixes(b *testing.B) {
+	for _, count := range []int{1, 32, 1024} {
+		b.Run(fmt.Sprintf("prefixes=%d", count), func(b *testing.B) {
+			proxies := benchmarkPrefixes(count)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := ip.New(ip.WithTrustedProxies(proxies...)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkParallelExtractor(b *testing.B) {
+	ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies("10.0.0.0/8")))
+	headers := map[string][]string{ip.XForwardedFor: {benchmarkChain("xff", 8, false)}}
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			addr, err := ex.ExtractFrom(headers, "10.255.255.254:443")
+			if err != nil || addr != benchWantClientIP {
+				b.Errorf("ExtractFrom() = (%v, %v)", addr, err)
+				return
+			}
+		}
+	})
+}
+
+func BenchmarkForwardedQuotedExtension(b *testing.B) {
+	for _, commas := range []int{8, 64, 1024} {
+		b.Run(fmt.Sprintf("commas=%d", commas), func(b *testing.B) {
+			value := `for=198.51.100.24;extension="` + strings.Repeat(",", commas) + `"`
+			headers := map[string][]string{ip.Forwarded: {value}}
+			ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2")))
+			benchmarkExtractHeaders(b, ex, headers, "10.0.0.2:443", benchWantClientIP)
+		})
+	}
+}
+
+func BenchmarkNewShuffledTrustedPrefixes(b *testing.B) {
+	ordered := benchmarkPrefixes(1024)
+	proxies := make([]string, len(ordered))
+	for i := range proxies {
+		proxies[i] = ordered[i*389%len(ordered)]
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ip.New(ip.WithTrustedProxies(proxies...)); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

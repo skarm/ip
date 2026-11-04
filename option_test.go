@@ -3,13 +3,38 @@ package ip_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/skarm/ip"
 )
+
+func TestNewRejectsNilOption(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []ip.Option
+	}{
+		{name: "only option", opts: []ip.Option{nil}},
+		{name: "before valid option", opts: []ip.Option{nil, ip.WithStrict()}},
+		{name: "after valid option", opts: []ip.Option{ip.WithStrict(), nil}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ex, err := ip.New(tt.opts...)
+			if ex != nil || !errors.Is(err, ip.ErrInvalidConfig) {
+				t.Fatalf("New() = (%v, %v), want nil extractor and ErrInvalidConfig", ex, err)
+			}
+			if _, ok := errors.AsType[*ip.ConfigError](err); !ok {
+				t.Fatalf("New() error = %T, want *ConfigError", err)
+			}
+		})
+	}
+}
 
 func TestNewRejectsInvalidTrustedProxy(t *testing.T) {
 	_, err := ip.New(ip.WithTrustedProxies("not-a-cidr"))
@@ -278,5 +303,46 @@ func TestWithTrustedProxiesAcceptsExactPrefix(t *testing.T) {
 	}
 	if got != netip.MustParseAddr("198.51.100.10") {
 		t.Fatalf("ExtractFrom() = %v, want 198.51.100.10", got)
+	}
+}
+
+func TestTrustedPrefixLookupMatchesUnion(t *testing.T) {
+	proxies := make([]string, 0, 132)
+	proxies = append(proxies, "10.0.32.0/19", "10.0.32.7/24", "10.0.32.0/19", "10.0.5.7/32")
+	addresses := []netip.Addr{netip.MustParseAddr("10.0.5.7"), netip.MustParseAddr("10.1.0.1"), netip.MustParseAddr("2001:db9::1")}
+	for i := range 64 {
+		proxies = append(proxies, fmt.Sprintf("10.0.%d.7/24", i*2), fmt.Sprintf("2001:db8:%x::7/64", i*2))
+		for _, address := range []string{
+			fmt.Sprintf("10.0.%d.0", i*2),
+			fmt.Sprintf("10.0.%d.255", i*2),
+			fmt.Sprintf("10.0.%d.1", i*2+1),
+			fmt.Sprintf("::ffff:10.0.%d.255", i*2),
+			fmt.Sprintf("2001:db8:%x::", i*2),
+			fmt.Sprintf("2001:db8:%x:0:ffff:ffff:ffff:ffff", i*2),
+			fmt.Sprintf("2001:db8:%x::1", i*2+1),
+		} {
+			addr := netip.MustParseAddr(address)
+			addresses = append(addresses, addr, addr.Prev(), addr.Next())
+		}
+	}
+	slices.Reverse(proxies)
+	prefixes := make([]netip.Prefix, len(proxies))
+	for i, proxy := range proxies {
+		prefixes[i] = netip.MustParsePrefix(proxy)
+	}
+	ex := ip.Must(ip.New(ip.WithStrict(), ip.WithTrustedProxies(proxies...), ip.WithHeaders(ip.XRealIP)))
+	headers := map[string][]string{ip.XRealIP: {"198.51.100.24"}}
+	for _, addr := range addresses {
+		trusted := slices.ContainsFunc(prefixes, func(prefix netip.Prefix) bool {
+			return prefix.Contains(addr.Unmap())
+		})
+		got, err := ex.ExtractFrom(headers, netip.AddrPortFrom(addr, 443).String())
+		if trusted {
+			if err != nil || got.String() != "198.51.100.24" {
+				t.Fatalf("trusted %v: ExtractFrom() = (%v, %v)", addr, got, err)
+			}
+		} else if !errors.Is(err, ip.ErrUntrustedProxy) || got.IsValid() {
+			t.Fatalf("untrusted %v: ExtractFrom() = (%v, %v)", addr, got, err)
+		}
 	}
 }
