@@ -129,10 +129,10 @@ func TestWithHeadersClonesInputAndTreatsCustomHeaderAsSingleIP(t *testing.T) {
 	}
 }
 
-func TestWithHeadersDedupesLogicalHeaderNames(t *testing.T) {
+func TestRepeatedSingleIPHeaderRejectsMultipleValues(t *testing.T) {
 	ex, err := ip.New(
 		ip.WithStrict(),
-		ip.WithHeaders(ip.XRealIP, "x-real-ip"),
+		ip.WithHeaders(ip.XRealIP, "X-Real-IP"),
 		ip.WithTrustedProxies("10.0.0.2"),
 	)
 	if err != nil {
@@ -344,5 +344,33 @@ func TestTrustedPrefixLookupMatchesUnion(t *testing.T) {
 		} else if !errors.Is(err, ip.ErrUntrustedProxy) || got.IsValid() {
 			t.Fatalf("untrusted %v: ExtractFrom() = (%v, %v)", addr, got, err)
 		}
+	}
+}
+
+func TestTrustedProxiesReplacement(t *testing.T) {
+	first := ip.WithTrustedProxies("10.0.0.0/8")
+	clearList := ip.WithTrustedProxies()
+	ex := mustExtractor(t, first, clearList)
+	if ex.ProxyMode() != ip.ProxiesDenied {
+		t.Fatalf("cleared implicit mode = %v", ex.ProxyMode())
+	}
+	if _, err := ip.New(ip.WithProxyMode(ip.ProxiesAllowedList), first, clearList); !errors.Is(err, ip.ErrMissingTrustedProxies) {
+		t.Fatalf("cleared explicit list error = %v", err)
+	}
+	ex = mustExtractor(t, first, ip.WithTrustedProxies("192.0.2.1"))
+	got, err := ex.ExtractResultFrom(map[string][]string{ip.XRealIP: {"198.51.100.1"}}, "10.0.0.1")
+	if err != nil || got.Reason != ip.ReasonUntrustedImmediatePeer {
+		t.Fatalf("replaced list still trusts original peer: %+v, %v", got, err)
+	}
+}
+
+func TestHeaderSpecsFirstKindWins(t *testing.T) {
+	ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.0/8"), ip.WithHeaderSpecs(
+		ip.HeaderSpec{Name: "X-Chain", Kind: ip.HeaderXForwardedFor},
+		ip.HeaderSpec{Name: "x-chain", Kind: ip.HeaderSingleIP},
+	))
+	got, err := ex.ExtractFrom(map[string][]string{"X-Chain": {"198.51.100.1, 10.0.0.1"}}, "10.0.0.2")
+	if err != nil || got.String() != "198.51.100.1" {
+		t.Fatalf("first parser not used: %v, %v", got, err)
 	}
 }

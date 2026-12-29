@@ -61,10 +61,10 @@ func formatHeaderValue(value string) string {
 
 func (e *Extractor) selectHeaderValues(headers map[string][]string, selected [][]string, selectedKeys []string) (bool, error) {
 	var (
-		totalBytes      int
-		totalValues     int
-		found           bool
-		ambiguousHeader string
+		totalBytes     int
+		totalValues    int
+		found          bool
+		ambiguousIndex = len(e.headers)
 	)
 
 	for key, values := range headers {
@@ -106,9 +106,8 @@ func (e *Extractor) selectHeaderValues(headers map[string][]string, selected [][
 		}
 
 		if e.strict {
-			if ambiguousHeader == "" {
-				ambiguousHeader = e.headers[idx]
-			}
+			// Report duplicates in configured priority order, independent of map iteration.
+			ambiguousIndex = min(ambiguousIndex, idx)
 
 			continue
 		}
@@ -123,8 +122,8 @@ func (e *Extractor) selectHeaderValues(headers map[string][]string, selected [][
 		}
 	}
 
-	if ambiguousHeader != "" {
-		return false, &HeaderError{Header: ambiguousHeader, Err: ErrAmbiguousHeader}
+	if ambiguousIndex < len(e.headers) {
+		return false, &HeaderError{Header: e.headers[ambiguousIndex], Err: ErrAmbiguousHeader}
 	}
 
 	return found, nil

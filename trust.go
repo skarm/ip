@@ -37,41 +37,21 @@ func (m ProxyMode) String() string {
 	}
 }
 
-func (e *Extractor) clientFromProxyChain(header string, nodes []proxyNode, remoteAddr netip.Addr) (Result, bool, error) {
+// ProxyMode returns the configured trust policy for transport adapters.
+func (e *Extractor) ProxyMode() ProxyMode {
+	return e.proxyMode
+}
+
+func (e *Extractor) clientFromProxyChain(header string, nodes []netip.Addr, remoteAddr netip.Addr) (Result, bool, error) {
 	if len(nodes) == 0 {
 		return Result{}, false, nil
 	}
 
-	if e.strict {
-		// Strict validation covers the entire header, including elements to
-		// the left of the first untrusted address selected during traversal.
-		for _, node := range nodes {
-			if node.kind != proxyNodeIP || !node.addr.IsValid() {
-				err := node.err
-				if err == nil {
-					err = ErrUnverifiableChain
-				}
-
-				return Result{}, false, &HeaderError{Header: header, Value: formatHeaderValue(node.raw), Err: err}
-			}
-		}
-	}
-
 	if e.proxyMode == ProxiesAllowedAll {
-		var client netip.Addr
-
-		for _, node := range nodes {
-			if node.kind != proxyNodeIP || !node.addr.IsValid() {
-				continue
+		for _, addr := range nodes {
+			if addr.IsValid() {
+				return Result{Addr: addr, Source: SourceProxyHeader, Header: header, Reason: ReasonSelectedHeader}, true, nil
 			}
-
-			if !client.IsValid() {
-				client = node.addr
-			}
-		}
-
-		if client.IsValid() {
-			return Result{Addr: client, Source: SourceProxyHeader, Header: header, Reason: ReasonSelectedHeader}, true, nil
 		}
 
 		return Result{}, false, nil
@@ -81,7 +61,7 @@ func (e *Extractor) clientFromProxyChain(header string, nodes []proxyNode, remot
 	trustedHops := 1
 
 	for _, node := range slices.Backward(nodes) {
-		if node.kind != proxyNodeIP || !node.addr.IsValid() {
+		if !node.IsValid() {
 			return Result{
 				Addr:        remoteAddr,
 				Source:      SourceRemoteAddr,
@@ -91,9 +71,9 @@ func (e *Extractor) clientFromProxyChain(header string, nodes []proxyNode, remot
 			}, true, nil
 		}
 
-		if !e.isTrusted(node.addr) {
+		if !e.isTrusted(node) {
 			return Result{
-				Addr:        node.addr,
+				Addr:        node,
 				Source:      SourceProxyHeader,
 				Header:      header,
 				TrustedHops: trustedHops,

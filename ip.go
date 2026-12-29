@@ -75,8 +75,8 @@ type HeaderSpec struct {
 // Extractor applies proxy trust, parsing, and resource-limit rules to client IP
 // metadata.
 //
-// Permissive mode treats malformed or unverifiable proxy-chain elements as
-// trust boundaries and falls back to the immediate transport peer when needed.
+// In permissive allow-list mode, malformed or unverifiable hops stop traversal.
+// In permissive trust-all mode, the first valid address in wire order wins.
 // Strict mode returns typed errors for malformed, unverifiable, ambiguous, or
 // conflicting proxy metadata.
 type Extractor struct {
@@ -104,8 +104,8 @@ type Extractor struct {
 //   - error handling: permissive
 //   - header priority: Forwarded, X-Forwarded-For, then de-facto single-IP headers
 //
-// In permissive mode malformed, unknown, or obfuscated chain elements stop
-// trust traversal and cause a conservative fallback to the immediate peer. Use
+// In permissive allow-list mode, reaching a malformed, unknown, or obfuscated
+// hop during traversal causes a fallback to the immediate peer. Use
 // [WithStrict] to surface malformed, unverifiable, ambiguous, or conflicting
 // headers as errors.
 func New(opts ...Option) (*Extractor, error) {

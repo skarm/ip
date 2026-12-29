@@ -66,3 +66,24 @@ func TestUnknownLargeHeaderNameDoesNotAllocatePerExtraction(t *testing.T) {
 		t.Fatalf("allocations per extraction = %.2f, want 0", allocs)
 	}
 }
+
+func TestAmbiguousHeaderPriority(t *testing.T) {
+	headers := map[string][]string{
+		"X-REAL-IP": {"192.0.2.1"}, "X-Real-Ip": {"192.0.2.2"},
+		"Forwarded": {"for=192.0.2.3"}, ip.Forwarded: {"for=192.0.2.4"},
+	}
+	priority := ip.WithHeaders(ip.XRealIP, ip.Forwarded)
+	strict := mustExtractor(t, priority, ip.WithUnsafeTrustAllProxies(), ip.WithStrict())
+	permissive := mustExtractor(t, priority, ip.WithUnsafeTrustAllProxies())
+	for range 32 {
+		_, err := strict.ExtractFrom(headers, "")
+		h, ok := errors.AsType[*ip.HeaderError](err)
+		if !ok || !errors.Is(err, ip.ErrAmbiguousHeader) || h.Header != ip.XRealIP {
+			t.Fatalf("expected ambiguity in first configured header, got %v", err)
+		}
+		got, err := permissive.ExtractFrom(headers, "")
+		if err != nil || got.String() != "192.0.2.1" {
+			t.Fatalf("expected lexicographically first key, got %v, %v", got, err)
+		}
+	}
+}

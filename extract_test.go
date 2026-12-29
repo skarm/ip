@@ -536,6 +536,9 @@ func assertExtractResult(t *testing.T, got netip.Addr, err error, wantIP string,
 		t.Fatalf("expected error text %q, got %v", errText, err)
 	}
 	if wantErr != nil {
+		if got.IsValid() {
+			t.Fatalf("unexpected address %v on error %v", got, err)
+		}
 		return
 	}
 	if got.String() != wantIP {
@@ -643,5 +646,44 @@ func TestSingleIPHeaderEnforcesTokenLimit(t *testing.T) {
 	)
 	if !errors.Is(err, ip.ErrLimitExceeded) || !errors.Is(err, ip.ErrTokenTooLarge) {
 		t.Fatalf("ExtractFrom() error = %v, want token limit errors", err)
+	}
+}
+
+func TestExtendedProxyChain(t *testing.T) {
+	const remote = "10.0.0.2:443"
+	for _, limit := range []int{65, 128} {
+		ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.0/8"), ip.WithMaxHops(limit))
+		headers := map[string][]string{ip.XForwardedFor: {"198.51.100.24", strings.Repeat("10.0.0.1,", 63) + "10.0.0.1"}}
+		got, err := ex.ExtractResultFrom(headers, remote)
+		if err != nil || got.TrustedHops != 65 || got.Addr != netip.MustParseAddr("198.51.100.24") {
+			t.Fatalf("limit %d: (%+v, %v)", limit, got, err)
+		}
+		headers[ip.XForwardedFor][1] += ", unknown"
+		got, err = ex.ExtractResultFrom(headers, remote)
+		if limit == 65 {
+			if !errors.Is(err, ip.ErrTooManyHops) {
+				t.Fatalf("expected hop limit, got %v", err)
+			}
+		} else if err != nil || got.Reason != ip.ReasonUnverifiableChain || got.TrustedHops != 1 {
+			t.Fatalf("unexpected trust boundary: (%+v, %v)", got, err)
+		}
+	}
+}
+
+func TestStrictChainErrorPriority(t *testing.T) {
+	ex := mustExtractor(t, ip.WithUnsafeTrustAllProxies(), ip.WithStrict(), ip.WithMaxHops(2))
+	for value, want := range map[string]error{
+		"for=_first, for=unknown":         ip.ErrUnverifiableChain,
+		"for=_first, broken":              ip.ErrInvalidForwarded,
+		"for=_first, for=unknown, broken": ip.ErrTooManyHops,
+	} {
+		_, err := ex.ExtractFrom(map[string][]string{ip.Forwarded: {value}}, "10.0.0.2:443")
+		if !errors.Is(err, want) {
+			t.Fatalf("%q: got %v, want %v", value, err, want)
+		}
+		var h *ip.HeaderError
+		if errors.Is(want, ip.ErrUnverifiableChain) && (!errors.As(err, &h) || h.Value != "_first" || h.Header != ip.Forwarded) {
+			t.Fatalf("unexpected diagnostic: %v", err)
+		}
 	}
 }

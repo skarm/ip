@@ -36,8 +36,13 @@ func TestMiddlewareContinuesOnExtractError(t *testing.T) {
 	req.RemoteAddr = "10.0.0.2:443"
 	req.Header.Set(ip.XForwardedFor, "not-an-ip")
 
+	inherited := netip.MustParseAddr("192.0.2.7")
+	req = req.WithContext(ip.WithContext(req.Context(), inherited))
 	called := false
-	handler := ex.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	handler := ex.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if addr, ok := ip.Ctx(r.Context()); !ok || addr != inherited || r.Context() != req.Context() {
+			t.Fatal("expected original context and inherited address")
+		}
 		called = true
 	}))
 	handler.ServeHTTP(httptest.NewRecorder(), req)

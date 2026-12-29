@@ -167,39 +167,39 @@ func consumeForwardedPairValue(s string, start int) (string, int, error) {
 }
 
 func consumeForwardedQuotedString(s string, start int) (string, int, error) {
-	var (
-		b            strings.Builder
-		unescaped    bool
-		segmentStart = start + 1
-	)
+	escapes := 0
 
 	for i := start + 1; i < len(s); i++ {
 		c := s[i]
 		switch {
 		case c == '"':
-			if !unescaped {
-				return s[segmentStart:i], i + 1, nil
+			value := s[start+1 : i]
+			if escapes == 0 {
+				return value, i + 1, nil
 			}
 
-			b.WriteString(s[segmentStart:i])
+			// Reserve only the decoded value, excluding later parameters.
+			var b strings.Builder
+			b.Grow(len(value) - escapes)
+
+			for escapes > 0 {
+				pos := strings.IndexByte(value, '\\')
+				b.WriteString(value[:pos])
+				b.WriteByte(value[pos+1])
+				value = value[pos+2:]
+				escapes--
+			}
+
+			b.WriteString(value)
 
 			return b.String(), i + 1, nil
 		case c == '\\':
-			if !unescaped {
-				b.Grow(len(s) - segmentStart)
-
-				unescaped = true
-			}
-
-			b.WriteString(s[segmentStart:i])
-
 			i++
 			if i >= len(s) || !isQuotedPairChar(s[i]) {
 				return "", start, ErrInvalidForwarded
 			}
 
-			b.WriteByte(s[i])
-			segmentStart = i + 1
+			escapes++
 		case isQuotedTextChar(c):
 		default:
 			return "", start, ErrInvalidForwarded
@@ -210,7 +210,15 @@ func consumeForwardedQuotedString(s string, start int) (string, int, error) {
 }
 
 func trimOWS(s string) string {
-	return strings.Trim(s, " \t")
+	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
+		s = s[1:]
+	}
+
+	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t') {
+		s = s[:len(s)-1]
+	}
+
+	return s
 }
 
 func isTokenChar(c byte) bool {
@@ -279,7 +287,7 @@ func parseForwardedNode(v string) (proxyNode, error) {
 	}
 
 	switch {
-	case strings.EqualFold(host, "unknown"):
+	case len(host) == len("unknown") && strings.EqualFold(host, "unknown"):
 		return proxyNode{kind: proxyNodeUnknown, raw: v}, nil
 	case strings.HasPrefix(host, "_"):
 		if !isValidObfuscatedIdentifier(host) {
@@ -434,7 +442,11 @@ func isValidURIRegName(value string) bool {
 }
 
 func isURIUnreserved(c byte) bool {
-	return isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
+	return isObfuscatedChar(c) || c == '~'
+}
+
+func isObfuscatedChar(c byte) bool {
+	return isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_'
 }
 
 func isURISubDelimiter(c byte) bool {
@@ -474,12 +486,9 @@ func isValidObfuscatedIdentifier(v string) bool {
 	}
 
 	for i := 1; i < len(v); i++ {
-		c := v[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
-			continue
+		if !isObfuscatedChar(v[i]) {
+			return false
 		}
-
-		return false
 	}
 
 	return true

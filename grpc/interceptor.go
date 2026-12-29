@@ -35,8 +35,8 @@ type ServerErrorHandler func(context.Context, error) error
 // Extract returns the client IP address extracted from the incoming RPC
 // context.
 //
-// Incoming metadata is treated as request headers and peer.Addr.String() is
-// used as the remote address. The extractor applies the same trust model and
+// The RPC peer supplies the remote address. Incoming metadata is used as
+// headers when permitted by the proxy policy. Extract uses the same trust model and
 // parsing rules as [ip.Extractor.ExtractFrom]. Extract returns [ip.ErrNoIP] when
 // ex is nil. Other failures, including a missing peer address, are reported by
 // [ip.Extractor.ExtractFrom].
@@ -45,7 +45,30 @@ func Extract(ctx context.Context, ex *ip.Extractor) (netip.Addr, error) {
 		return netip.Addr{}, ip.ErrNoIP
 	}
 
-	return ex.ExtractFrom(headerValues(ctx), remoteAddr(ctx))
+	var headers metadata.MD
+
+	// Older releases of the independently versioned ip module do not
+	// expose the policy. Keep their normal extraction path.
+	if policy, ok := any(ex).(interface{ ProxyMode() ip.ProxyMode }); !ok || policy.ProxyMode() != ip.ProxiesDenied {
+		headers, _ = metadata.FromIncomingContext(ctx)
+	}
+
+	p, ok := peer.FromContext(ctx)
+	if !ok || p == nil || p.Addr == nil {
+		return ex.ExtractFrom(headers, "")
+	}
+
+	if addr, ok := p.Addr.(*net.TCPAddr); ok {
+		remote := addr.AddrPort()
+		// With no proxy headers every policy selects a valid TCP peer.
+		if len(headers) == 0 && remote.IsValid() && remote.Addr().Zone() == "" {
+			return remote.Addr().Unmap(), nil
+		}
+
+		return ex.ExtractFrom(headers, remote.String())
+	}
+
+	return ex.ExtractFrom(headers, p.Addr.String())
 }
 
 // UnaryServerInterceptor returns best-effort unary server middleware that
@@ -113,11 +136,9 @@ func StreamServerInterceptorWithErrorHandler(ex *ip.Extractor, onError ServerErr
 	return func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx, err := contextWithIP(stream.Context(), ex)
 		if err != nil {
-			if mapped := onError(stream.Context(), err); mapped != nil {
+			if mapped := onError(ctx, err); mapped != nil {
 				return mapped
 			}
-
-			ctx = stream.Context()
 		}
 
 		return handler(srv, &serverStream{ServerStream: stream, ctx: ctx})
@@ -171,7 +192,7 @@ func WithForwardedBy(node string) ClientPropagationOption {
 // metadata.
 //
 // When the context contains a valid address, the interceptor replaces existing
-// Forwarded values and emits one for parameter. Otherwise it removes existing
+// Forwarded values and emits one for parameter. Otherwise, it removes existing
 // Forwarded values. Use [NewUnaryClientPropagationInterceptor] with
 // [WithForwardedBy] to include a by parameter.
 func UnaryClientPropagationInterceptor() grpc.UnaryClientInterceptor {
@@ -197,7 +218,7 @@ func NewUnaryClientPropagationInterceptor(options ...ClientPropagationOption) (g
 // metadata.
 //
 // When the context contains a valid address, the interceptor replaces existing
-// Forwarded values and emits one for parameter. Otherwise it removes existing
+// Forwarded values and emits one for parameter. Otherwise, it removes existing
 // Forwarded values. Use [NewStreamClientPropagationInterceptor] with
 // [WithForwardedBy] to include a by parameter.
 func StreamClientPropagationInterceptor() grpc.StreamClientInterceptor {
@@ -238,7 +259,7 @@ func newClientPropagationConfig(options []ClientPropagationOption) (clientPropag
 // propagates the normalized client IP under [OriginalClientIP].
 //
 // When the context contains a valid address, the interceptor replaces existing
-// values with one raw IP value. Otherwise it removes existing values of that
+// values with one raw IP value. Otherwise, it removes existing values of that
 // key. The transport must authenticate the calling service, and the receiver
 // must trust only authenticated peers.
 func UnaryClientOriginalIPInterceptor() grpc.UnaryClientInterceptor {
@@ -346,7 +367,7 @@ func formatForwardedBy(node string) (string, error) {
 		return addr.String(), nil
 	}
 
-	if strings.EqualFold(node, "unknown") {
+	if len(node) == len("unknown") && strings.EqualFold(node, "unknown") {
 		return "unknown", nil
 	}
 
@@ -374,26 +395,4 @@ func validObfuscatedNode(node string) bool {
 	}
 
 	return true
-}
-
-func headerValues(ctx context.Context) map[string][]string {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return nil
-	}
-
-	return md
-}
-
-func remoteAddr(ctx context.Context) string {
-	p, ok := peer.FromContext(ctx)
-	if !ok || p == nil || p.Addr == nil {
-		return ""
-	}
-
-	if addr, ok := p.Addr.(*net.TCPAddr); ok {
-		return addr.AddrPort().String()
-	}
-
-	return p.Addr.String()
 }

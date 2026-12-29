@@ -45,6 +45,7 @@ func TestParseForwarded(t *testing.T) {
 		{name: "quoted ipv6 with port", header: `for="[2001:db8::1]:1234"`, want: []string{"2001:db8::1"}},
 		{name: "multiple forwarded elements", header: `for=192.0.2.43, for=198.51.100.17`, want: []string{"192.0.2.43", "198.51.100.17"}},
 		{name: "obfuscated and unknown are skipped", header: `for=_hidden, for=unknown, for=198.51.100.17`, want: []string{"198.51.100.17"}},
+		{name: "multiple escapes before later parameters", header: `for="19\2.0.\2.1";extension="a\\b\"c";proto=https, for=192.0.2.2`, want: []string{"192.0.2.1", "192.0.2.2"}},
 		{name: "escaped quoted string with comma", header: `for="198.51.100.17";extension="proxy\,1", for=192.0.2.1`, want: []string{"198.51.100.17", "192.0.2.1"}},
 		{name: "obfuscated port is accepted", header: `for="[2001:db8::1]:_https"`, want: []string{"2001:db8::1"}},
 		{name: "malformed elements return partial result", header: `for="[2001:db8::1", for=198.51.100.17`, want: []string{"198.51.100.17"}, wantErr: ip.ErrInvalidForwarded},
@@ -82,6 +83,8 @@ func TestParseForwarded(t *testing.T) {
 		{name: "invalid bracketed node port is rejected", header: `for="[2001:db8::1]:http"`, want: nil, wantErr: ip.ErrInvalidForwarded},
 		{name: "unbracketed IPv6 node is rejected", header: `for=2001:db8::1`, want: nil, wantErr: ip.ErrInvalidForwarded},
 		{name: "quoted unbracketed IPv6 node is rejected", header: `for="2001:db8::1"`, want: nil, wantErr: ip.ErrInvalidForwarded},
+		{name: "tilde in obfuscated node is rejected", header: `for=_a~b`, wantErr: ip.ErrInvalidForwarded},
+		{name: "tilde in host is allowed", header: `for=192.0.2.1;host=a~b`, want: []string{"192.0.2.1"}},
 		{name: "short obfuscated node is rejected", header: `for=_`, want: nil, wantErr: ip.ErrInvalidForwarded},
 		{name: "IPv6 host without port is accepted", header: `for=192.0.2.1;host="[2001:db8::2]"`, want: []string{"192.0.2.1"}},
 		{name: "IPv6 host with empty port is accepted", header: `for=192.0.2.1;host="[2001:db8::2]:"`, want: []string{"192.0.2.1"}},
@@ -413,12 +416,12 @@ func TestForwardedQuotedCommasDoNotCountAsHops(t *testing.T) {
 	}
 }
 
-func TestPartialParsersPreserveOrderAcrossGrowth(t *testing.T) {
+func TestPartialParsersPreserveOrderAtHopLimit(t *testing.T) {
 	for _, forwarded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("forwarded=%t", forwarded), func(t *testing.T) {
-			values := make([]string, 0, 22)
-			want := make([]string, 0, 20)
-			for i := 1; i <= 20; i++ {
+			values := make([]string, 0, ip.DefaultMaxHops)
+			want := make([]string, 0, ip.DefaultMaxHops-2)
+			for i := 1; i <= ip.DefaultMaxHops-2; i++ {
 				addr := fmt.Sprintf("198.51.100.%d", i)
 				want = append(want, addr)
 				values = append(values, addr)
@@ -444,5 +447,21 @@ func TestPartialParsersPreserveOrderAcrossGrowth(t *testing.T) {
 			}
 			assertAddrs(t, got, want)
 		})
+	}
+}
+
+func TestUnknownIsASCIILiteral(t *testing.T) {
+	for _, value := range []string{`for="unKnown"`, `for=192.0.2.1;by="unKnown"`} {
+		if _, err := ip.ParseForwarded(value); !errors.Is(err, ip.ErrInvalidForwarded) {
+			t.Errorf("ParseForwarded(%q) error = %v", value, err)
+		}
+	}
+	ex := mustExtractor(t, ip.WithStrict(), ip.WithUnsafeTrustAllProxies())
+	for _, name := range []string{ip.XForwardedFor, ip.XRealIP} {
+		for value, want := range map[string]error{"unKnown": ip.ErrInvalidIP, "UnKnOwN": ip.ErrUnverifiableChain} {
+			if _, err := ex.ExtractFrom(map[string][]string{name: {value}}, ""); !errors.Is(err, want) {
+				t.Errorf("%s %q: got %v, want %v", name, value, err, want)
+			}
+		}
 	}
 }

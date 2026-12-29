@@ -334,3 +334,31 @@ func BenchmarkNewShuffledTrustedPrefixes(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkEscapedParameters(b *testing.B) {
+	for _, count := range []int{1, 32, 256} {
+		b.Run(fmt.Sprintf("params=%d", count), func(b *testing.B) {
+			var value strings.Builder
+			value.WriteString("for=198.51.100.24")
+			for i := range count {
+				if _, err := fmt.Fprintf(&value, `;p%d="a\"b"`, i); err != nil {
+					b.Fatal(err)
+				}
+			}
+			headers := map[string][]string{ip.Forwarded: {value.String()}}
+			benchmarkExtractHeaders(b, benchStrictListExtractor, headers, "10.0.0.2:443", benchWantClientIP)
+		})
+	}
+}
+
+func BenchmarkParseLongChain(b *testing.B) {
+	value := benchmarkChain("xff", ip.DefaultMaxHops, false)
+	last := netip.MustParseAddr("10.0.1.63")
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := ip.ParseXForwardedFor(value)
+		if err != nil || len(got) != ip.DefaultMaxHops || got[0] != benchWantClientIP || got[len(got)-1] != last {
+			b.Fatalf("ParseXForwardedFor() = (%v, %v)", got, err)
+		}
+	}
+}

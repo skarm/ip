@@ -125,12 +125,17 @@ func TestUnaryServerInterceptorLeavesContextUnchangedOnExtractError(t *testing.T
 	)
 
 	interceptor := grpcip.UnaryServerInterceptor(ex)
+	calls := 0
 	_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/test.Service/Call"}, func(ctx context.Context, _ any) (any, error) {
+		calls++
 		if _, ok := ip.Ctx(ctx); ok {
 			t.Fatal("expected context to stay unchanged")
 		}
 		return nil, nil
 	})
+	if calls != 1 {
+		t.Fatalf("downstream calls = %d, want 1", calls)
+	}
 	if err != nil {
 		t.Fatalf("UnaryServerInterceptor() error = %v", err)
 	}
@@ -165,12 +170,17 @@ func TestStreamServerInterceptorLeavesContextUnchangedOnExtractError(t *testing.
 	)
 
 	interceptor := grpcip.StreamServerInterceptor(ex)
+	calls := 0
 	err := interceptor(nil, &testServerStream{ctx: ctx}, &grpc.StreamServerInfo{FullMethod: "/test.Service/Stream"}, func(_ any, stream grpc.ServerStream) error {
+		calls++
 		if _, ok := ip.Ctx(stream.Context()); ok {
 			t.Fatal("expected context to stay unchanged")
 		}
 		return nil
 	})
+	if calls != 1 {
+		t.Fatalf("downstream calls = %d, want 1", calls)
+	}
 	if err != nil {
 		t.Fatalf("StreamServerInterceptor() error = %v", err)
 	}
@@ -224,7 +234,7 @@ func TestStreamServerInterceptorWithErrorHandlerMapsError(t *testing.T) {
 	}
 }
 
-func TestUnaryServerInterceptorWithErrorHandlerContinues(t *testing.T) {
+func TestServerInterceptorsWithErrorHandlerContinue(t *testing.T) {
 	tests := []struct {
 		name        string
 		ctx         context.Context
@@ -250,81 +260,49 @@ func TestUnaryServerInterceptorWithErrorHandlerContinues(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2"))
-			onErrorCalled := false
-			interceptor := grpcip.UnaryServerInterceptorWithErrorHandler(ex, func(context.Context, error) error {
-				onErrorCalled = true
-				return nil
-			})
+		for _, rpc := range []string{"unary", "stream"} {
+			t.Run(rpc+"/"+tt.name, func(t *testing.T) {
+				ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2"))
+				onErrorCalled := false
+				onError := func(context.Context, error) error {
+					onErrorCalled = true
+					return nil
+				}
 
-			var gotAddr netip.Addr
-			_, err := interceptor(tt.ctx, nil, nil, func(ctx context.Context, _ any) (any, error) {
-				gotAddr, _ = ip.Ctx(ctx)
-				return nil, nil
+				var gotAddr netip.Addr
+				calls := 0
+				record := func(ctx context.Context) {
+					calls++
+					gotAddr, _ = ip.Ctx(ctx)
+				}
+				var err error
+				if rpc == "unary" {
+					interceptor := grpcip.UnaryServerInterceptorWithErrorHandler(ex, onError)
+					_, err = interceptor(tt.ctx, nil, nil, func(ctx context.Context, _ any) (any, error) {
+						record(ctx)
+						return nil, nil
+					})
+				} else {
+					interceptor := grpcip.StreamServerInterceptorWithErrorHandler(ex, onError)
+					err = interceptor(nil, &testServerStream{ctx: tt.ctx}, nil, func(_ any, stream grpc.ServerStream) error {
+						record(stream.Context())
+						return nil
+					})
+				}
+				if calls != 1 {
+					t.Fatalf("downstream calls = %d, want 1", calls)
+				}
+				if err != nil {
+					t.Fatalf("interceptor error = %v", err)
+				}
+				if onErrorCalled != tt.wantOnError {
+					t.Fatalf("onError called = %v, want %v", onErrorCalled, tt.wantOnError)
+				}
+				if gotAddr != tt.wantAddr {
+					t.Fatalf("context address = %v, want %v", gotAddr, tt.wantAddr)
+				}
 			})
-			if err != nil {
-				t.Fatalf("interceptor error = %v", err)
-			}
-			if onErrorCalled != tt.wantOnError {
-				t.Fatalf("onError called = %v, want %v", onErrorCalled, tt.wantOnError)
-			}
-			if gotAddr != tt.wantAddr {
-				t.Fatalf("context address = %v, want %v", gotAddr, tt.wantAddr)
-			}
-		})
-	}
-}
-
-func TestStreamServerInterceptorWithErrorHandlerContinues(t *testing.T) {
-	tests := []struct {
-		name        string
-		ctx         context.Context
-		wantAddr    netip.Addr
-		wantOnError bool
-	}{
-		{
-			name: "successful extraction",
-			ctx: incomingContext(
-				map[string][]string{ip.XForwardedFor: {"198.51.100.10"}},
-				tcpAddr(),
-			),
-			wantAddr: netip.MustParseAddr("198.51.100.10"),
-		},
-		{
-			name: "ignored extraction error",
-			ctx: incomingContext(
-				map[string][]string{ip.XForwardedFor: {"not-an-ip"}},
-				tcpAddr(),
-			),
-			wantOnError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.2"))
-			onErrorCalled := false
-			interceptor := grpcip.StreamServerInterceptorWithErrorHandler(ex, func(context.Context, error) error {
-				onErrorCalled = true
-				return nil
-			})
-
-			var gotAddr netip.Addr
-			err := interceptor(nil, &testServerStream{ctx: tt.ctx}, nil, func(_ any, stream grpc.ServerStream) error {
-				gotAddr, _ = ip.Ctx(stream.Context())
-				return nil
-			})
-			if err != nil {
-				t.Fatalf("interceptor error = %v", err)
-			}
-			if onErrorCalled != tt.wantOnError {
-				t.Fatalf("onError called = %v, want %v", onErrorCalled, tt.wantOnError)
-			}
-			if gotAddr != tt.wantAddr {
-				t.Fatalf("context address = %v, want %v", gotAddr, tt.wantAddr)
-			}
-		})
+		}
 	}
 }
 
@@ -373,109 +351,57 @@ func TestExtractDedicatedOriginalClientIP(t *testing.T) {
 func TestOriginalClientIPMetadataKey(t *testing.T) {
 	t.Parallel()
 
-	if grpcip.OriginalClientIP != "original-client-ip" {
-		t.Fatalf("OriginalClientIP = %q, want %q", grpcip.OriginalClientIP, "original-client-ip")
+	md := metadata.Pairs("original-client-ip", "198.51.100.10")
+	if _, ok := md[grpcip.OriginalClientIP]; !ok {
+		t.Fatalf("OriginalClientIP %q does not match the incoming metadata key", grpcip.OriginalClientIP)
 	}
 }
 
-func TestUnaryClientPropagationInterceptorAddsOutgoingHeader(t *testing.T) {
-	ctx := ip.WithContext(context.Background(), netip.MustParseAddr("198.51.100.10"))
-	interceptor := grpcip.UnaryClientPropagationInterceptor()
-
-	var got []string
-	err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
-		md, ok := metadata.FromOutgoingContext(ctx)
-		if !ok {
-			t.Fatal("expected outgoing metadata")
-		}
-		got = md.Get(ip.Forwarded)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
+func TestUnaryClientPropagationInterceptorFormatsForwarded(t *testing.T) {
+	tests := []struct{ addr, want string }{
+		{"198.51.100.10", "for=198.51.100.10"},
+		{"2001:db8::1", `for="[2001:db8::1]"`},
+		{"::ffff:198.51.100.10", "for=198.51.100.10"},
+		{"fe80::1%eth0", `for="[fe80::1]"`},
 	}
-	if len(got) != 1 || got[0] != "for=198.51.100.10" {
-		t.Fatalf("expected outgoing %q metadata, got %v", ip.Forwarded, got)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.addr, func(t *testing.T) {
+			ctx := ip.WithContext(context.Background(), netip.MustParseAddr(tt.addr))
+			interceptor := grpcip.UnaryClientPropagationInterceptor()
 
-func TestUnaryClientPropagationInterceptorFormatsIPv6(t *testing.T) {
-	ctx := ip.WithContext(context.Background(), netip.MustParseAddr("2001:db8::1"))
-	interceptor := grpcip.UnaryClientPropagationInterceptor()
-
-	var got []string
-	err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
-		md, ok := metadata.FromOutgoingContext(ctx)
-		if !ok {
-			t.Fatal("expected outgoing metadata")
-		}
-		got = md.Get(ip.Forwarded)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
-	}
-	if len(got) != 1 || got[0] != `for="[2001:db8::1]"` {
-		t.Fatalf("expected outgoing %q metadata, got %v", ip.Forwarded, got)
-	}
-}
-
-func TestUnaryClientPropagationInterceptorUnmapsIPv4MappedIPv6(t *testing.T) {
-	ctx := ip.WithContext(context.Background(), netip.MustParseAddr("::ffff:198.51.100.10"))
-	interceptor := grpcip.UnaryClientPropagationInterceptor()
-
-	var got []string
-	err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
-		md, ok := metadata.FromOutgoingContext(ctx)
-		if !ok {
-			t.Fatal("expected outgoing metadata")
-		}
-		got = md.Get(ip.Forwarded)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
-	}
-	if len(got) != 1 || got[0] != "for=198.51.100.10" {
-		t.Fatalf("expected outgoing %q metadata, got %v", ip.Forwarded, got)
-	}
-}
-
-func TestUnaryClientPropagationInterceptorStripsIPv6Zone(t *testing.T) {
-	addr, err := netip.ParseAddr("fe80::1%eth0")
-	if err != nil {
-		t.Fatalf("ParseAddr() error = %v", err)
-	}
-
-	ctx := ip.WithContext(context.Background(), addr)
-	interceptor := grpcip.UnaryClientPropagationInterceptor()
-
-	var got []string
-	err = interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
-		md, ok := metadata.FromOutgoingContext(ctx)
-		if !ok {
-			t.Fatal("expected outgoing metadata")
-		}
-		got = md.Get(ip.Forwarded)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
-	}
-	if len(got) != 1 || got[0] != `for="[fe80::1]"` {
-		t.Fatalf("expected outgoing %q metadata, got %v", ip.Forwarded, got)
+			var got []string
+			err := interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+				md, ok := metadata.FromOutgoingContext(ctx)
+				if !ok {
+					t.Fatal("expected outgoing metadata")
+				}
+				got = md.Get(ip.Forwarded)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Fatalf("outgoing %q = %v, want [%q]", ip.Forwarded, got, tt.want)
+			}
+		})
 	}
 }
 
 func TestUnaryClientPropagationInterceptorLeavesContextWithoutIP(t *testing.T) {
 	interceptor := grpcip.UnaryClientPropagationInterceptor()
 
+	calls := 0
 	err := interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+		calls++
 		if md, ok := metadata.FromOutgoingContext(ctx); ok && len(md.Get(ip.Forwarded)) > 0 {
 			t.Fatal("expected no forwarded metadata")
 		}
 		return nil
 	})
+	if calls != 1 {
+		t.Fatalf("downstream calls = %d, want 1", calls)
+	}
 	if err != nil {
 		t.Fatalf("UnaryClientPropagationInterceptor() error = %v", err)
 	}
@@ -506,7 +432,9 @@ func TestUnaryClientInterceptorsRemoveStaleMetadataWithoutIP(t *testing.T) {
 				"x-request-id", "request-1",
 			))
 
+			calls := 0
 			err := tt.interceptor(ctx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+				calls++
 				md, ok := metadata.FromOutgoingContext(ctx)
 				if !ok {
 					t.Fatal("expected outgoing metadata")
@@ -520,6 +448,9 @@ func TestUnaryClientInterceptorsRemoveStaleMetadataWithoutIP(t *testing.T) {
 
 				return nil
 			})
+			if calls != 1 {
+				t.Fatalf("downstream calls = %d, want 1", calls)
+			}
 			if err != nil {
 				t.Fatalf("interceptor error = %v", err)
 			}
@@ -606,6 +537,7 @@ func TestWithForwardedByValidation(t *testing.T) {
 		node string
 	}{
 		{name: "empty", node: ""},
+		{name: "non-ASCII unknown", node: "unKnown"},
 		{name: "service name without obfuscated prefix", node: "orders-api"},
 		{name: "invalid obfuscated node", node: "_orders/api"},
 		{name: "surrounding whitespace", node: " _orders_api"},
@@ -684,7 +616,7 @@ func mustExtractor(t *testing.T, opts ...ip.Option) *ip.Extractor {
 }
 
 func incomingContext(headers map[string][]string, addr net.Addr) context.Context {
-	ctx := metadata.NewIncomingContext(context.Background(), metadata.MD(headers))
+	ctx := metadata.NewIncomingContext(context.Background(), headers)
 	return peer.NewContext(ctx, &peer.Peer{Addr: addr})
 }
 
@@ -920,7 +852,7 @@ func BenchmarkServerExtract(b *testing.B) {
 					}
 				}
 				ctx := incomingContext(md, tcpAddr())
-				opts := []ip.Option{}
+				var opts []ip.Option
 				want := netip.MustParseAddr("10.0.0.2")
 				if trust {
 					opts = append(opts, ip.WithTrustedProxies("10.0.0.2"))
@@ -953,4 +885,61 @@ func BenchmarkParallelClientPropagation(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestExtractDeniedIgnoresMetadata(t *testing.T) {
+	ex := mustExtractor(t, ip.WithStrict(), ip.WithProxyMode(ip.ProxiesDenied), ip.WithTrustedProxies("10.0.0.2"))
+	ctx := incomingContext(map[string][]string{ip.Forwarded: {"broken"}, ip.XForwardedFor: {"198.51.100.10"}}, tcpAddr())
+	got, err := grpcip.Extract(ctx, ex)
+	if err != nil || got != netip.MustParseAddr("10.0.0.2") {
+		t.Fatalf("Extract() = (%v, %v)", got, err)
+	}
+}
+
+func TestExtractTCPPeerWithoutMetadata(t *testing.T) {
+	for _, raw := range []string{"[::ffff:192.0.2.1]:443", "[2001:db8::1]:443", "[fe80::1%en0]:443", "10.0.0.2:443"} {
+		addr := netip.MustParseAddrPort(raw)
+		ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(addr)})
+		for _, ex := range []*ip.Extractor{
+			mustExtractor(t), mustExtractor(t, ip.WithUnsafeTrustAllProxies()),
+			mustExtractor(t, ip.WithTrustedProxies("10.0.0.2"), ip.WithStrict()),
+		} {
+			got, err := grpcip.Extract(ctx, ex)
+			if err != nil || got != addr.Addr().Unmap().WithZone("") {
+				t.Fatalf("Extract(%q) = (%v, %v)", raw, got, err)
+			}
+		}
+	}
+}
+
+type derivedContextStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s derivedContextStream) Context() context.Context {
+	return ip.WithContext(s.ctx, netip.MustParseAddr("192.0.2.1"))
+}
+
+func TestStreamErrorAndHandlerShareContext(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var failed context.Context
+	interceptor := grpcip.StreamServerInterceptorWithErrorHandler(mustExtractor(t), func(ctx context.Context, err error) error {
+		if !errors.Is(err, ip.ErrInvalidRemoteAddr) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		failed = ctx
+		cancel()
+		return nil
+	})
+	err := interceptor(nil, derivedContextStream{ctx: parent}, nil, func(_ any, stream grpc.ServerStream) error {
+		if stream.Context() != failed {
+			t.Fatal("handler did not receive the context used for extraction")
+		}
+		return stream.Context().Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("handler error = %v", err)
+	}
 }

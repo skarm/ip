@@ -3,6 +3,7 @@ package ip_test
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 
@@ -59,7 +60,9 @@ func ExampleExtractor_MiddlewareWithErrorHandler() {
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, _ := ip.Ctx(r.Context())
-		fmt.Fprintln(w, addr)
+		if _, err := fmt.Fprintln(w, addr); err != nil {
+			log.Printf("write response: %v", err)
+		}
 	})
 
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "https://service.example", nil)

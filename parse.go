@@ -12,21 +12,7 @@ import (
 // are omitted. If the field value contains malformed elements, ParseForwarded
 // returns the valid addresses together with the first parse error.
 func ParseForwarded(header string) ([]netip.Addr, error) {
-	if len(header) > DefaultMaxHeaderBytes {
-		return nil, &LimitError{Limit: DefaultMaxHeaderBytes, Actual: len(header), Err: ErrHeaderTooLarge}
-	}
-
-	var inlineNodes [inlineProxyNodeCount]proxyNode
-
-	nodes, err := parseForwardedValuesInto(
-		[]string{header},
-		parsePartial,
-		DefaultMaxHops,
-		DefaultMaxTokenBytes,
-		inlineNodes[:0],
-	)
-
-	return collectNodeAddrs(nodes), err
+	return parseProxyHeader(header, proxyListForwarded)
 }
 
 // ParseXForwardedFor parses one X-Forwarded-For field value and returns valid IP
@@ -36,24 +22,22 @@ func ParseForwarded(header string) ([]netip.Addr, error) {
 // ParseXForwardedFor returns the valid addresses together with the first parse
 // error.
 func ParseXForwardedFor(header string) ([]netip.Addr, error) {
+	return parseProxyHeader(header, proxyListXForwardedFor)
+}
+
+func parseProxyHeader(header string, kind proxyListKind) ([]netip.Addr, error) {
 	if len(header) > DefaultMaxHeaderBytes {
 		return nil, &LimitError{Limit: DefaultMaxHeaderBytes, Actual: len(header), Err: ErrHeaderTooLarge}
 	}
 
-	var inlineNodes [inlineProxyNodeCount]proxyNode
+	var inline [DefaultMaxHops]netip.Addr
 
-	nodes, err := parseXForwardedForValuesInto(
-		[]string{header},
-		parsePartial,
-		DefaultMaxHops,
-		DefaultMaxTokenBytes,
-		inlineNodes[:0],
-	)
+	nodes, _, err := parseProxyValuesInto([]string{header}, parsePartial, DefaultMaxHops, DefaultMaxTokenBytes, inline[:0], kind)
+	addrs := make([]netip.Addr, len(nodes))
+	copy(addrs, nodes)
 
-	return collectNodeAddrs(nodes), err
+	return addrs, err
 }
-
-const inlineProxyNodeCount = 8
 
 type proxyNodeKind uint8
 
@@ -86,20 +70,15 @@ const (
 	proxyListXForwardedFor
 )
 
-func parseForwardedValuesInto(values []string, mode parseMode, maxHops, maxTokenBytes int, nodes []proxyNode) ([]proxyNode, error) {
-	return parseProxyValuesInto(values, mode, maxHops, maxTokenBytes, nodes, proxyListForwarded)
-}
-
-func parseXForwardedForValuesInto(values []string, mode parseMode, maxHops, maxTokenBytes int, nodes []proxyNode) ([]proxyNode, error) {
-	return parseProxyValuesInto(values, mode, maxHops, maxTokenBytes, nodes, proxyListXForwardedFor)
-}
-
-func parseProxyValuesInto(values []string, mode parseMode, maxHops, maxTokenBytes int, nodes []proxyNode, kind proxyListKind) ([]proxyNode, error) {
-	nodes = nodes[:0]
+// A zero address preserves an unverifiable hop as a trust boundary.
+// Strict mode reports the first such hop only after syntax and limit checks.
+func parseProxyValuesInto(values []string, mode parseMode, maxHops, maxTokenBytes int, buf []netip.Addr, kind proxyListKind) ([]netip.Addr, *HeaderError, error) {
+	nodes := buf[:0]
 
 	var (
-		hops     int
-		firstErr error
+		unverifiable *HeaderError
+		hops         int
+		firstErr     error
 	)
 
 	for _, value := range values {
@@ -114,45 +93,49 @@ func parseProxyValuesInto(values []string, mode parseMode, maxHops, maxTokenByte
 			hops++
 
 			if hops > maxHops {
-				return nil, &LimitError{Limit: maxHops, Actual: hops, Err: ErrTooManyHops}
+				return nil, nil, &LimitError{Limit: maxHops, Actual: hops, Err: ErrTooManyHops}
 			}
 
 			if len(element) > maxTokenBytes {
-				return nil, &LimitError{Limit: maxTokenBytes, Actual: len(element), Err: ErrTokenTooLarge}
+				return nil, nil, &LimitError{Limit: maxTokenBytes, Actual: len(element), Err: ErrTokenTooLarge}
 			}
 
-			// Only reserve heap storage after the inline buffer is exhausted.
-			// Commas inside quoted values do not represent additional hops.
-			if hops > cap(nodes) {
-				estimated := estimateListElements(values, maxHops)
-				grown := make([]proxyNode, len(nodes), estimated)
+			var addr netip.Addr
+
+			node, ok, err := parseProxyElement(kind, element)
+			switch {
+			case err == nil:
+				if !ok || mode == parsePartial && !node.addr.IsValid() {
+					continue
+				}
+
+				addr = node.addr
+				if mode == parseStrict && !addr.IsValid() && unverifiable == nil {
+					unverifiable = &HeaderError{Value: formatHeaderValue(node.raw), Err: ErrUnverifiableChain}
+				}
+			case mode == parsePartial:
+				if firstErr == nil {
+					firstErr = err
+				}
+
+				continue
+			case mode == parsePermissive:
+				// Keep the zero address so traversal stops at this malformed hop.
+			default:
+				return nil, nil, err
+			}
+
+			if len(nodes) == cap(nodes) {
+				grown := make([]netip.Addr, len(nodes), estimateListElements(values, maxHops))
 				copy(grown, nodes)
 				nodes = grown
 			}
 
-			node, ok, err := parseProxyElement(kind, element)
-			if err != nil {
-				switch mode {
-				case parseStrict:
-					return nil, err
-				case parsePartial:
-					if firstErr == nil {
-						firstErr = err
-					}
-				case parsePermissive:
-					nodes = append(nodes, proxyNode{kind: proxyNodeInvalid, raw: element, err: err})
-				}
-
-				continue
-			}
-
-			if ok {
-				nodes = append(nodes, node)
-			}
+			nodes = append(nodes, addr)
 		}
 	}
 
-	return nodes, firstErr
+	return nodes, unverifiable, firstErr
 }
 
 type proxyElements struct {
@@ -237,18 +220,6 @@ func estimateListElements(values []string, maxHops int) int {
 	}
 
 	return count
-}
-
-func collectNodeAddrs(nodes []proxyNode) []netip.Addr {
-	addrs := make([]netip.Addr, 0, len(nodes))
-
-	for _, node := range nodes {
-		if node.addr.IsValid() {
-			addrs = append(addrs, node.addr)
-		}
-	}
-
-	return addrs
 }
 
 func parseModeForExtractor(strict bool) parseMode {

@@ -121,6 +121,11 @@ jobs:
         run: go test -count=1 -race ./...
       - name: Vet
         run: go vet ./...
+      - name: Test adapters against the checked-out root module
+        run: |
+          workspace="$(mktemp -d)"
+          (cd "$workspace" && go work init "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/grpc")
+          GOWORK="$workspace/go.work" go test -count=1 ./...
 
   fuzz-smoke:
     name: Fuzz (${{ matrix.target }})

@@ -34,7 +34,9 @@ func main() {
             return
         }
 
-        fmt.Fprintln(w, addr)
+        if _, err := fmt.Fprintln(w, addr); err != nil {
+            log.Printf("write response: %v", err)
+        }
     })
 
     protected := extractor.MiddlewareWithErrorHandler(
@@ -82,7 +84,8 @@ log.Printf(
 
 `WithTrustedProxies` enables `ProxiesAllowedList` unless an explicit proxy mode
 was selected. The option replaces the previous allow-list rather than adding
-to it.
+to it. An empty list resets the implicit mode to `ProxiesDenied`. An explicit
+`ProxiesAllowedList` still requires a nonempty list.
 
 ## Security model
 
@@ -92,9 +95,8 @@ incoming values and writes a new, canonical chain. Therefore:
 - the default mode ignores all proxy headers and uses only `RemoteAddr`;
 - allow-list mode processes headers only when the immediate transport peer is
   trusted;
-- a proxy chain is evaluated from right to left;
-- malformed, `unknown`, and obfuscated hops are trust boundaries;
-- addresses to the left of an unverifiable boundary never affect the result;
+- in allow-list mode, traversal starts on the right and stops at malformed,
+  `unknown`, or obfuscated hops. Strict mode validates the whole chain;
 - trusting all proxies is explicit and unsafe for an internet-facing service.
 
 A returned IP is not cryptographic proof of identity. Use authenticated
@@ -136,7 +138,8 @@ unverifiable element in permissive mode, it returns the immediate peer with
 ### `ProxiesAllowedAll`
 
 Enabled with `WithUnsafeTrustAllProxies`. It accepts proxy metadata from any
-peer and returns the first valid IP in header order.
+peer. In permissive mode it skips unverifiable hops and returns the first
+valid IP in header order.
 
 Do not use this mode for an internet-facing service unless another enforced
 network boundary strips and rewrites forwarding metadata.
@@ -167,7 +170,8 @@ contract explicitly.
 ### Best-effort enrichment
 
 `Middleware` preserves the original best-effort behavior. On extraction
-failure it calls the next handler without a client IP in context:
+failure it passes the original request to the next handler. A client IP
+already present in the context remains available:
 
 ```go
 handler := extractor.Middleware(next)
@@ -225,7 +229,9 @@ Default priority:
 10. `Forwarded-For`.
 
 `Forwarded` is parsed using RFC 7239 token, quoted-string, list, duplicate
-parameter, node, host, and protocol rules. Only HTTP optional whitespace (space
+parameter, node, host, and protocol rules. For address selection, the
+extractor treats empty elements and elements without `for` as unverifiable
+hops. The standalone parser omits these elements. Only HTTP optional whitespace (space
 and horizontal tab) is ignored where the grammar permits it.
 `X-Forwarded-For` is parsed only as a comma-separated list. The remaining
 default headers contain one IP or IP:port value.

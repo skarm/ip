@@ -36,36 +36,9 @@ func TestPermissiveProxyChainStopsAtUnverifiableBoundary(t *testing.T) {
 func TestForwardedElementWithoutForIsTrustBoundary(t *testing.T) {
 	t.Parallel()
 
-	headers := func(prefix string) map[string][]string {
-		return map[string][]string{
-			ip.Forwarded: {"for=" + prefix + ", by=203.0.113.9;proto=https, for=10.0.0.1"},
-		}
+	for _, prefix := range []string{"198.51.100.7", "192.0.2.55"} {
+		assertTrustBoundary(t, ip.Forwarded, "for="+prefix+", by=203.0.113.9;proto=https, for=10.0.0.1", ip.ErrUnverifiableChain)
 	}
-
-	t.Run("permissive", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		for _, prefix := range []string{"198.51.100.7", "192.0.2.55"} {
-			result, err := ex.ExtractResultFrom(headers(prefix), "10.0.0.2:443")
-			if err != nil {
-				t.Fatalf("ExtractResultFrom(%q) error = %v", prefix, err)
-			}
-			if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
-				t.Fatalf("ExtractResultFrom(%q) = %+v, want transport-peer fallback", prefix, result)
-			}
-		}
-	})
-
-	t.Run("strict", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		_, err := ex.ExtractResultFrom(headers("198.51.100.7"), "10.0.0.2:443")
-		if !errors.Is(err, ip.ErrUnverifiableChain) {
-			t.Fatalf("ExtractResultFrom() error = %v, want ErrUnverifiableChain", err)
-		}
-	})
 }
 
 func TestMalformedForwardedHopIsTrustBoundary(t *testing.T) {
@@ -91,131 +64,46 @@ func TestMalformedForwardedHopIsTrustBoundary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			headers := map[string][]string{
-				ip.Forwarded: {"for=198.51.100.7, " + tt.hop},
-			}
-
-			t.Run("permissive", func(t *testing.T) {
-				t.Parallel()
-
-				ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-				result, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-				if err != nil {
-					t.Fatalf("ExtractResultFrom() error = %v", err)
-				}
-				if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
-					t.Fatalf("ExtractResultFrom() = %+v, want transport-peer fallback", result)
-				}
-			})
-
-			t.Run("strict", func(t *testing.T) {
-				t.Parallel()
-
-				ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-				_, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-				if !errors.Is(err, ip.ErrInvalidForwarded) {
-					t.Fatalf("ExtractResultFrom() error = %v, want ErrInvalidForwarded", err)
-				}
-			})
+			assertTrustBoundary(t, ip.Forwarded, "for=198.51.100.7, "+tt.hop, ip.ErrInvalidForwarded)
 		})
 	}
 }
 
 func TestEmptyForwardedElementIsTrustBoundary(t *testing.T) {
 	t.Parallel()
-
-	headers := map[string][]string{
-		ip.Forwarded: {"for=198.51.100.7, , for=10.0.0.1"},
-	}
-
-	t.Run("permissive", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		result, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-		if err != nil {
-			t.Fatalf("ExtractResultFrom() error = %v", err)
-		}
-		if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
-			t.Fatalf("ExtractResultFrom() = %+v, want transport-peer fallback", result)
-		}
-	})
-
-	t.Run("strict", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		_, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-		if !errors.Is(err, ip.ErrUnverifiableChain) {
-			t.Fatalf("ExtractResultFrom() error = %v, want ErrUnverifiableChain", err)
-		}
-	})
+	assertTrustBoundary(t, ip.Forwarded, "for=198.51.100.7, , for=10.0.0.1", ip.ErrUnverifiableChain)
 }
 
 func TestNonOWSXForwardedForWhitespaceIsTrustBoundary(t *testing.T) {
 	t.Parallel()
-
-	headers := map[string][]string{
-		ip.XForwardedFor: {"198.51.100.7, \r10.0.0.1"},
-	}
-
-	t.Run("permissive", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		result, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-		if err != nil {
-			t.Fatalf("ExtractResultFrom() error = %v", err)
-		}
-		if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
-			t.Fatalf("ExtractResultFrom() = %+v, want transport-peer fallback", result)
-		}
-	})
-
-	t.Run("strict", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		_, err := ex.ExtractResultFrom(headers, "10.0.0.2:443")
-		if !errors.Is(err, ip.ErrInvalidIP) {
-			t.Fatalf("ExtractResultFrom() error = %v, want ErrInvalidIP", err)
-		}
-	})
+	assertTrustBoundary(t, ip.XForwardedFor, "198.51.100.7, \r10.0.0.1", ip.ErrInvalidIP)
 }
 
 func TestEmptyXForwardedForElementIsTrustBoundary(t *testing.T) {
 	t.Parallel()
+	for _, prefix := range []string{"198.51.100.7", "192.0.2.55"} {
+		assertTrustBoundary(t, ip.XForwardedFor, prefix+", , 10.0.0.1", ip.ErrInvalidIP)
+	}
+}
 
-	headers := func(prefix string) map[string][]string {
-		return map[string][]string{
-			ip.XForwardedFor: {prefix + ", , 10.0.0.1"},
-		}
+func assertTrustBoundary(t *testing.T, header, value string, wantStrictErr error) {
+	t.Helper()
+	headers := map[string][]string{header: {value}}
+	trusted := ip.WithTrustedProxies("10.0.0.1", "10.0.0.2")
+	permissive := mustExtractor(t, trusted)
+	result, err := permissive.ExtractResultFrom(headers, "10.0.0.2:443")
+	if err != nil {
+		t.Fatalf("ExtractResultFrom(%q) error = %v", value, err)
+	}
+	if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
+		t.Fatalf("ExtractResultFrom(%q) = %+v, want transport-peer fallback", value, result)
 	}
 
-	t.Run("permissive", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		for _, prefix := range []string{"198.51.100.7", "192.0.2.55"} {
-			result, err := ex.ExtractResultFrom(headers(prefix), "10.0.0.2:443")
-			if err != nil {
-				t.Fatalf("ExtractResultFrom(%q) error = %v", prefix, err)
-			}
-			if result.Addr.String() != "10.0.0.2" || result.Reason != ip.ReasonUnverifiableChain {
-				t.Fatalf("ExtractResultFrom(%q) = %+v, want transport-peer fallback", prefix, result)
-			}
-		}
-	})
-
-	t.Run("strict", func(t *testing.T) {
-		t.Parallel()
-
-		ex := mustExtractor(t, ip.WithStrict(), ip.WithTrustedProxies("10.0.0.1", "10.0.0.2"))
-		_, err := ex.ExtractResultFrom(headers("198.51.100.7"), "10.0.0.2:443")
-		if !errors.Is(err, ip.ErrInvalidIP) {
-			t.Fatalf("ExtractResultFrom() error = %v, want ErrInvalidIP", err)
-		}
-	})
+	strict := mustExtractor(t, ip.WithStrict(), trusted)
+	_, err = strict.ExtractResultFrom(headers, "10.0.0.2:443")
+	if !errors.Is(err, wantStrictErr) {
+		t.Fatalf("strict ExtractResultFrom(%q) error = %v, want %v", value, err, wantStrictErr)
+	}
 }
 
 func TestUnverifiableSingleIPHeaderStopsFallback(t *testing.T) {
@@ -298,5 +186,26 @@ func TestStrictRejectsUnverifiableHopsBeforeSelectedClient(t *testing.T) {
 				t.Fatalf("permissive extraction = (%+v, %v), want selected client and two trusted hops", result, err)
 			}
 		})
+	}
+}
+
+func TestExtractorProxyMode(t *testing.T) {
+	if mustExtractor(t).ProxyMode() != ip.ProxiesDenied ||
+		mustExtractor(t, ip.WithTrustedProxies("10.0.0.2")).ProxyMode() != ip.ProxiesAllowedList ||
+		mustExtractor(t, ip.WithUnsafeTrustAllProxies()).ProxyMode() != ip.ProxiesAllowedAll {
+		t.Fatal("proxy mode does not match configured policy")
+	}
+}
+
+func TestPermissiveTrustAllSelectsFirstValidHop(t *testing.T) {
+	ex := mustExtractor(t, ip.WithUnsafeTrustAllProxies())
+	for name, value := range map[string]string{
+		ip.Forwarded:     `for=_hidden, for=192.0.2.1, for=unknown, for=192.0.2.2`,
+		ip.XForwardedFor: "unknown, 192.0.2.1, bad, 192.0.2.2",
+	} {
+		got, err := ex.ExtractResultFrom(map[string][]string{name: {value}}, "10.0.0.1")
+		if err != nil || got.Addr.String() != "192.0.2.1" || got.Header != name || got.TrustedHops != 0 || got.Source != ip.SourceProxyHeader {
+			t.Fatalf("%s: %+v, %v", name, got, err)
+		}
 	}
 }

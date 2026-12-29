@@ -124,7 +124,8 @@ func WithProxyMode(mode ProxyMode) Option {
 // Each entry may be a single IP address or a CIDR prefix. This option replaces
 // any previously configured allow-list. Supplying at least one proxy enables
 // [ProxiesAllowedList] unless a mode was explicitly selected with
-// [WithProxyMode] or [WithUnsafeTrustAllProxies].
+// [WithProxyMode] or [WithUnsafeTrustAllProxies]. An empty list resets an
+// implicit mode to [ProxiesDenied].
 func WithTrustedProxies(proxies ...string) Option {
 	return newFuncOption(func(cfg *Extractor) error {
 		addrs, prefixes, err := parseTrustedProxies(proxies)
@@ -135,8 +136,11 @@ func WithTrustedProxies(proxies ...string) Option {
 		cfg.trustedProxyAddrs = addrs
 		cfg.trustedProxyPrefixes = prefixes
 
-		if !cfg.proxyModeExplicit && (len(addrs) > 0 || len(prefixes) > 0) {
-			cfg.proxyMode = ProxiesAllowedList
+		if !cfg.proxyModeExplicit {
+			cfg.proxyMode = ProxiesDenied
+			if cfg.trustedProxyCount() > 0 {
+				cfg.proxyMode = ProxiesAllowedList
+			}
 		}
 
 		return nil

@@ -34,7 +34,7 @@ func parseSingleIPHeader(header string, values []string, strict bool, maxTokenBy
 		}
 	}
 
-	node, ok, err := parseHeaderIPNode(value)
+	node, ok, err := parseHeaderIPNode(trimOWS(value))
 	if err != nil {
 		if strict {
 			return proxyNode{}, false, wrapHeaderError(header, formatHeaderValue(value), err)
@@ -47,8 +47,7 @@ func parseSingleIPHeader(header string, values []string, strict bool, maxTokenBy
 }
 
 func parseHeaderIPNode(v string) (proxyNode, bool, error) {
-	v = trimOWS(v)
-	if strings.EqualFold(v, "unknown") {
+	if len(v) == len("unknown") && strings.EqualFold(v, "unknown") {
 		return proxyNode{kind: proxyNodeUnknown, raw: v}, true, nil
 	}
 

@@ -8,10 +8,13 @@ The module requires the Go version declared in `grpc/go.mod`.
 
 ## Incoming RPC extraction
 
-`grpcip.Extract` applies the root extractor to:
+`grpcip.Extract` uses incoming gRPC metadata with lowercase keys as header
+values. The immediate peer comes from `peer.Addr`. TCP peers use
+`TCPAddr.AddrPort()`. Other transports use the address string.
 
-- incoming gRPC metadata as header values;
-- `peer.Addr.String()` as the immediate transport peer.
+When the root extractor exposes `ProxyMode()`, the adapter skips reading
+metadata in `ProxiesDenied` mode. With older versions, including v0.5.1,
+the extractor still ignores those headers after the adapter reads them.
 
 The configured proxy mode, trusted proxy allow-list, strict parsing, typed
 headers, limits, and trust-boundary rules are therefore the same as for HTTP.

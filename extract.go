@@ -211,20 +211,22 @@ func (e *Extractor) extractWithTrustedHeaders(valuesByHeader [][]string, remoteA
 }
 
 func (e *Extractor) extractFromHeader(name string, kind HeaderKind, values []string, remoteAddr netip.Addr, mode parseMode) (Result, bool, error) {
-	var inlineNodes [inlineProxyNodeCount]proxyNode
+	if kind == HeaderForwarded || kind == HeaderXForwardedFor {
+		list := proxyListForwarded
+		if kind == HeaderXForwardedFor {
+			list = proxyListXForwardedFor
+		}
 
-	switch kind {
-	case HeaderForwarded:
-		nodes, err := parseForwardedValuesInto(values, mode, e.maxHops, e.maxTokenBytes, inlineNodes[:0])
+		var inline [DefaultMaxHops]netip.Addr
+
+		nodes, unverifiable, err := parseProxyValuesInto(values, mode, e.maxHops, e.maxTokenBytes, inline[:0], list)
 		if err != nil {
 			return Result{}, false, wrapHeaderError(name, formatHeaderValues(values), err)
 		}
 
-		return e.clientFromProxyChain(name, nodes, remoteAddr)
-	case HeaderXForwardedFor:
-		nodes, err := parseXForwardedForValuesInto(values, mode, e.maxHops, e.maxTokenBytes, inlineNodes[:0])
-		if err != nil {
-			return Result{}, false, wrapHeaderError(name, formatHeaderValues(values), err)
+		if unverifiable != nil {
+			unverifiable.Header = name
+			return Result{}, false, unverifiable
 		}
 
 		return e.clientFromProxyChain(name, nodes, remoteAddr)
