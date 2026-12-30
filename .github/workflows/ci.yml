@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           check-latest: false
           cache: true
           cache-dependency-path: |
@@ -146,7 +146,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           check-latest: false
           cache: true
           cache-dependency-path: go.mod
@@ -175,7 +175,7 @@ jobs:
       # supported Go release lines.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           check-latest: false
           cache: true
           cache-dependency-path: ${{ matrix.cache-dependency-path }}
